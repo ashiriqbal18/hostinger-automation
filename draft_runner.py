@@ -128,6 +128,30 @@ def extract_template(tpl: dict):
     return subject_tpl, body_tpl
 
 
+def find_matching_template(template_rows: list, lead_row: dict) -> dict:
+    lead_lookup = build_normalized_lookup(lead_row)
+    lead_email = str(lead_lookup.get("primaryemails") or "").strip().lower()
+    lead_company = str(lead_lookup.get("company") or "").strip().lower()
+
+    if lead_email:
+        for tpl in template_rows:
+            tpl_lookup = build_normalized_lookup(tpl)
+            tpl_email = str(
+                tpl_lookup.get("primaryemail") or tpl_lookup.get("primaryemails") or ""
+            ).strip().lower()
+            if tpl_email and tpl_email == lead_email:
+                return tpl
+
+    if lead_company:
+        for tpl in template_rows:
+            tpl_lookup = build_normalized_lookup(tpl)
+            tpl_company = str(tpl_lookup.get("company") or "").strip().lower()
+            if tpl_company and tpl_company == lead_company:
+                return tpl
+
+    return template_rows[0]
+
+
 def main():
     gc = get_gspread_client()
 
@@ -138,10 +162,10 @@ def main():
     if not template_rows:
         raise RuntimeError("Template sheet is empty.")
 
-    subject_tpl, body_tpl = extract_template(template_rows[0])
+    sample_subject, sample_body = extract_template(template_rows[0])
     print("Template keys:", list(template_rows[0].keys()))
-    print("Template subject:", subject_tpl)
-    print("Template body length:", len(body_tpl))
+    print("Sample template subject:", sample_subject)
+    print("Sample template body length:", len(sample_body))
 
     headers = source_ws.row_values(1)
     email_send_col_idx = None
@@ -175,6 +199,8 @@ def main():
             print(f"Row {idx}: Email Send is NO, but no Primary Emails found.")
             continue
 
+        matched_tpl = find_matching_template(template_rows, row)
+        subject_tpl, body_tpl = extract_template(matched_tpl)
         subject = render_template(subject_tpl, row)
         body = render_template(body_tpl, row)
 
