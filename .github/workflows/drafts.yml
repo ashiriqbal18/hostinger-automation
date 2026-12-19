@@ -1,0 +1,32 @@
+name: Hostinger IMAP Drafts
+
+on:
+  schedule:
+    - cron: "0 12 * * *" # 12:00 UTC = 5:00 PM PKT
+  workflow_dispatch:
+
+jobs:
+  create-drafts:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repo
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install dependencies
+        run: pip install gspread google-auth
+
+      - name: Run draft generator
+        env:
+          IMAP_HOST: ${{ secrets.IMAP_HOST }}
+          IMAP_PORT: ${{ secrets.IMAP_PORT }}
+          IMAP_USER: ${{ secrets.IMAP_USER }}
+          IMAP_PASS: ${{ secrets.IMAP_PASS }}
+          GOOGLE_CREDENTIALS_JSON: ${{ secrets.GOOGLE_CREDENTIALS_JSON }}
+          SOURCE_SHEET_ID: "1-ac2pBOg89WauVzOAqkCL7Y3gctGBPDponf0-zUtMYc"
+          TEMPLATE_SHEET_ID: "1Np7O1u5RM2jfit0ixZ21emtvbP5XfTDOfQJddBWmoS4"
+        run: python draft_runner.py
