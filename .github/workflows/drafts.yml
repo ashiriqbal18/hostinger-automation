@@ -2,7 +2,7 @@ name: Hostinger IMAP Drafts
 
 on:
   schedule:
-    - cron: "0 12 * * *" # 12:00 UTC = 5:00 PM PKT
+    - cron: "50 12 * * *" # 12:50 UTC = 5:50 PM PKT
   workflow_dispatch:
 
 jobs:
