@@ -67,6 +67,22 @@ def save_draft_imap(imap_host, imap_port, imap_user, imap_pass, to_addr, subject
             raise RuntimeError(f"IMAP APPEND failed for {to_addr} in {drafts_box}")
 
 
+def get_email_send_flag(row: dict) -> str:
+    for key, value in row.items():
+        if re.sub(r"[\s_-]+", "", str(key)).lower() == "emailsend":
+            return str(value).strip().upper()
+    return ""
+
+
+def get_email_address(row: dict) -> str:
+    candidates = ("email", "emailaddress", "workemail", "contactemail", "leademail")
+    for key, value in row.items():
+        norm = re.sub(r"[\s_-]+", "", str(key)).lower()
+        if norm in candidates and str(value).strip():
+            return str(value).strip()
+    return ""
+
+
 def main():
     gc = get_gspread_client()
 
@@ -81,32 +97,54 @@ def main():
     body_tpl = str(tpl.get("Body") or tpl.get("body") or "")
 
     headers = source_ws.row_values(1)
-    status_col_idx = headers.index("Email Send") + 1
+    print("Headers:", headers)
+
+    email_send_col_idx = None
+    for i, h in enumerate(headers, start=1):
+        if re.sub(r"[\s_-]+", "", str(h)).lower() == "emailsend":
+            email_send_col_idx = i
+            break
+    if email_send_col_idx is None:
+        raise RuntimeError("Column 'Email Send' not found in source sheet headers.")
 
     rows = source_ws.get_all_records()
+    print("Total rows:", len(rows))
+    if rows:
+        print("First row keys:", list(rows[0].keys()))
+
     imap_host = os.environ["IMAP_HOST"]
     imap_port = os.environ.get("IMAP_PORT", "993")
     imap_user = os.environ["IMAP_USER"]
     imap_pass = os.environ["IMAP_PASS"]
 
     created = 0
+    skipped_not_no = 0
+    skipped_no_email = 0
+
     for idx, row in enumerate(rows, start=2):
-        flag = str(row.get("Email Send", "")).strip().upper()
+        flag = get_email_send_flag(row)
         if flag != "NO":
+            skipped_not_no += 1
             continue
 
-        to_addr = str(row.get("Email", "")).strip()
+        to_addr = get_email_address(row)
         if not to_addr:
+            skipped_no_email += 1
+            print(f"Row {idx}: Email Send is NO, but no email address found.")
             continue
 
         subject = render_template(subject_tpl, row)
         body = render_template(body_tpl, row)
 
         save_draft_imap(imap_host, imap_port, imap_user, imap_pass, to_addr, subject, body)
-        source_ws.update_cell(idx, status_col_idx, "DRAFTED")
+        source_ws.update_cell(idx, email_send_col_idx, "DRAFTED")
         created += 1
 
-    print(f"Drafts created: {created}")
+    print(
+        f"Drafts created: {created} | "
+        f"Skipped (not NO): {skipped_not_no} | "
+        f"Skipped (missing email): {skipped_no_email}"
+    )
 
 
 if __name__ == "__main__":
