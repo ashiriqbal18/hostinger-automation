@@ -10,6 +10,10 @@ from google.oauth2.service_account import Credentials
 SCOPES = ["https://www.googleapis.com/auth/spreadsheets"]
 
 
+def norm_key(k: str) -> str:
+    return re.sub(r"[\s_-]+", "", str(k)).lower()
+
+
 def get_gspread_client():
     raw_json = os.environ["GOOGLE_CREDENTIALS_JSON"]
     creds_dict = json.loads(raw_json)
@@ -17,10 +21,32 @@ def get_gspread_client():
     return gspread.authorize(creds)
 
 
+def build_normalized_lookup(row: dict) -> dict:
+    lookup = {}
+    for k, v in row.items():
+        nk = norm_key(k)
+        if nk and nk not in lookup:
+            lookup[nk] = v
+    return lookup
+
+
 def render_template(text: str, row: dict) -> str:
+    lookup = build_normalized_lookup(row)
+    aliases = {
+        "primaryemail": "primaryemails",
+        "email": "primaryemails",
+    }
+
     def repl(match):
-        key = match.group(1).strip()
-        return str(row.get(key, ""))
+        raw_key = match.group(1).strip()
+        nk = norm_key(raw_key)
+        if nk in lookup:
+            return str(lookup[nk])
+        alias = aliases.get(nk)
+        if alias and alias in lookup:
+            return str(lookup[alias])
+        return ""
+
     return re.sub(r"\{\{\s*(.*?)\s*\}\}", repl, text)
 
 
@@ -48,11 +74,15 @@ def save_draft_imap(imap_host, imap_port, imap_user, imap_pass, to_addr, subject
     msg["To"] = to_addr
     msg["Subject"] = subject
     msg["Date"] = email.utils.formatdate(localtime=True)
-    plain = re.sub(r"<[^>]+>", " ", body)
-    plain = re.sub(r"\s+", " ", plain).strip()
-    msg.set_content(plain or " ")
-    if "<" in body and ">" in body:
+
+    has_html = "<" in body and ">" in body
+    if has_html:
+        plain = re.sub(r"<[^>]+>", " ", body)
+        plain = re.sub(r"\s+", " ", plain).strip()
+        msg.set_content(plain or " ")
         msg.add_alternative(body, subtype="html")
+    else:
+        msg.set_content(body or " ")
 
     with imaplib.IMAP4_SSL(imap_host, int(imap_port)) as imap:
         imap.login(imap_user, imap_pass)
@@ -69,23 +99,33 @@ def save_draft_imap(imap_host, imap_port, imap_user, imap_pass, to_addr, subject
 
 def get_email_send_flag(row: dict) -> str:
     for key, value in row.items():
-        if re.sub(r"[\s_-]+", "", str(key)).lower() == "emailsend":
+        if norm_key(key) == "emailsend":
             return str(value).strip().upper()
     return ""
 
 
 def get_email_address(row: dict) -> str:
     for key, value in row.items():
-        norm = re.sub(r"[\s_-]+", "", str(key)).lower()
-        if norm in ("primaryemails", "primaryemail"):
+        if norm_key(key) in ("primaryemails", "primaryemail"):
             raw = str(value).strip()
             if raw:
-                parts = re.split(r"[,;\n]+", raw)
-                for p in parts:
-                    candidate = p.strip()
+                for part in re.split(r"[,;\n]+", raw):
+                    candidate = part.strip()
                     if "@" in candidate:
                         return candidate
     return ""
+
+
+def extract_template(tpl: dict):
+    lookup = build_normalized_lookup(tpl)
+    subject_tpl = str(lookup.get("subject") or "").strip()
+    body_tpl = str(
+        lookup.get("email")
+        or lookup.get("body")
+        or lookup.get("template")
+        or ""
+    )
+    return subject_tpl, body_tpl
 
 
 def main():
@@ -97,25 +137,22 @@ def main():
     template_rows = template_ws.get_all_records()
     if not template_rows:
         raise RuntimeError("Template sheet is empty.")
-    tpl = template_rows[0]
-    subject_tpl = str(tpl.get("Subject") or tpl.get("subject") or "")
-    body_tpl = str(tpl.get("Body") or tpl.get("body") or "")
+
+    subject_tpl, body_tpl = extract_template(template_rows[0])
+    print("Template keys:", list(template_rows[0].keys()))
+    print("Template subject:", subject_tpl)
+    print("Template body length:", len(body_tpl))
 
     headers = source_ws.row_values(1)
-    print("Headers:", headers)
-
     email_send_col_idx = None
     for i, h in enumerate(headers, start=1):
-        if re.sub(r"[\s_-]+", "", str(h)).lower() == "emailsend":
+        if norm_key(h) == "emailsend":
             email_send_col_idx = i
             break
     if email_send_col_idx is None:
         raise RuntimeError("Column 'Email Send' not found in source sheet headers.")
 
     rows = source_ws.get_all_records()
-    print("Total rows:", len(rows))
-    if rows:
-        print("First row keys:", list(rows[0].keys()))
 
     imap_host = os.environ["IMAP_HOST"]
     imap_port = os.environ.get("IMAP_PORT", "993")
@@ -135,7 +172,7 @@ def main():
         to_addr = get_email_address(row)
         if not to_addr:
             skipped_no_email += 1
-            print(f"Row {idx}: Email Send is NO, but no email address found.")
+            print(f"Row {idx}: Email Send is NO, but no Primary Emails found.")
             continue
 
         subject = render_template(subject_tpl, row)
