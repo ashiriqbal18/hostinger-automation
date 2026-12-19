@@ -75,11 +75,16 @@ def get_email_send_flag(row: dict) -> str:
 
 
 def get_email_address(row: dict) -> str:
-    candidates = ("email", "emailaddress", "workemail", "contactemail", "leademail")
     for key, value in row.items():
         norm = re.sub(r"[\s_-]+", "", str(key)).lower()
-        if norm in candidates and str(value).strip():
-            return str(value).strip()
+        if norm in ("primaryemails", "primaryemail"):
+            raw = str(value).strip()
+            if raw:
+                parts = re.split(r"[,;\n]+", raw)
+                for p in parts:
+                    candidate = p.strip()
+                    if "@" in candidate:
+                        return candidate
     return ""
 
 
